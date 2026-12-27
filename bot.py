@@ -274,17 +274,17 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "1️⃣ <b>التلخيص:</b> كيفية ربط البوت بالقناة لتلخيص المنشورات تلقائياً.\n"
         "2️⃣ <b>الترجمة:</b> لترجمة النصوص عبر Lara Translate.\n"
         "3️⃣ <b>التدقيق:</b> لفحص الأخطاء النحوية والإملائية.\n"
-        "4️⃣ <b>التوثيق:</b> لترتيب المصادر والكتب وأسماء اللوحات وفق APA.\n"
+        "4️⃣ <b>التوثيق:</b> لترتيب المصادر والكتب وأسماء اللوحات وفق APA.\n\n"
     )
     
     keyboard = [
         [
-            InlineKeyboardButton("📝 التلخيص", callback_data="btn_summary_info"),
-            InlineKeyboardButton("🌐 الترجمة", callback_data="btn_translate")
+            InlineKeyboardButton("التلخيص", callback_data="btn_summary_info"),
+            InlineKeyboardButton("الترجمة", callback_data="btn_translate")
         ],
         [
-            InlineKeyboardButton("✍️ التدقيق", callback_data="btn_grammar"),
-            InlineKeyboardButton("📖 التوثيق", callback_data="btn_citation")
+            InlineKeyboardButton("التدقيق", callback_data="btn_grammar"),
+            InlineKeyboardButton("التوثيق", callback_data="btn_citation")
         ]
     ]
     
@@ -294,7 +294,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text(welcome_text, reply_markup=reply_markup, parse_mode="HTML")
     elif update.callback_query:
         await update.callback_query.edit_message_text(welcome_text, reply_markup=reply_markup, parse_mode="HTML")
-
+        
 async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     await query.answer()
@@ -310,12 +310,12 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "⚠️ لفك الارتباط:\n"
             "أخرج البوت من مجموعة قناتك"
         )
-        keyboard = [[InlineKeyboardButton("🔙 العودة للقائمة الرئيسية", callback_data="main_menu")]]
+        keyboard = [[InlineKeyboardButton("الرئيسية", callback_data="main_menu")]]
         await query.edit_message_text(info_text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode="HTML")
 
     elif data == "btn_translate":
         context.user_data["mode"] = "waiting_for_translate_text"
-        keyboard = [[InlineKeyboardButton("🔙 العودة للقائمة الرئيسية", callback_data="main_menu")]]
+        keyboard = [[InlineKeyboardButton("الرئيسية", callback_data="main_menu")]]
         await query.edit_message_text(
             "🌐 <b>قسم الترجمة (Lara Translate):</b>\n\n"
             "الرجاء إرسال النص الذي تريد ترجمته الآن...",
@@ -327,7 +327,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         target_lang = data.replace("tr_lang_", "")
         text = context.user_data.get("pending_text")
         if not text:
-            keyboard = [[InlineKeyboardButton("🔙 القائمة الرئيسية", callback_data="main_menu")]]
+            keyboard = [[InlineKeyboardButton("الرئيسية", callback_data="main_menu")]]
             await query.edit_message_text(
                 "❌ انتهت صلاحية النص، يرجى البدء من جديد.",
                 reply_markup=InlineKeyboardMarkup(keyboard),
@@ -338,7 +338,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await query.edit_message_text("⏳ جاري الترجمة باستخدام Lara...")
         translated = translate_with_lara(text, target_lang=target_lang, source_lang="auto")
         
-        keyboard = [[InlineKeyboardButton("🔙 القائمة الرئيسية", callback_data="main_menu")]]
+        keyboard = [[InlineKeyboardButton("الرئيسية", callback_data="main_menu")]]
         await query.edit_message_text(
             f"<b>🌐 نتيجة الترجمة:</b>\n\n{translated}",
             reply_markup=InlineKeyboardMarkup(keyboard),
@@ -347,7 +347,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     elif data == "btn_grammar":
         context.user_data["mode"] = "waiting_for_grammar_text"
-        keyboard = [[InlineKeyboardButton("🔙 العودة للقائمة الرئيسية", callback_data="main_menu")]]
+        keyboard = [[InlineKeyboardButton("الرئيسية", callback_data="main_menu")]]
         await query.edit_message_text(
             "🔍 <b>قسم التدقيق النحوي:</b>\n\n"
             "الرجاء إرسال النص الذي تريد تدقيقه نحوياً وإملائياً...",
@@ -359,7 +359,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         lang = data.replace("gr_lang_", "")
         text = context.user_data.get("pending_text")
         if not text:
-            keyboard = [[InlineKeyboardButton("🔙 القائمة الرئيسية", callback_data="main_menu")]]
+            keyboard = [[InlineKeyboardButton("الرئيسية", callback_data="main_menu")]]
             await query.edit_message_text(
                 "❌ انتهت صلاحية النص، يرجى البدء من جديد.",
                 reply_markup=InlineKeyboardMarkup(keyboard),
@@ -370,7 +370,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await query.edit_message_text("⏳ جاري التدقيق النحوي...")
         result = check_grammar(text, language=lang)
         
-        keyboard = [[InlineKeyboardButton("🔙 القائمة الرئيسية", callback_data="main_menu")]]
+        keyboard = [[InlineKeyboardButton("الرئيسية", callback_data="main_menu")]]
         await query.edit_message_text(
             f"<b>🔍 نتيجة التدقيق النحوي:</b>\n\n{result}",
             reply_markup=InlineKeyboardMarkup(keyboard),
@@ -379,7 +379,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     elif data == "btn_citation":
         context.user_data["mode"] = "waiting_for_citation_text"
-        keyboard = [[InlineKeyboardButton("🔙 العودة للقائمة الرئيسية", callback_data="main_menu")]]
+        keyboard = [[InlineKeyboardButton("الرئيسية", callback_data="main_menu")]]
         await query.edit_message_text(
             "📚 <b>قسم توثيق المصادر:</b>\n\n"
             "أرسل معلومات الكتاب أو اللوحة الفنية المراد توثيقها وفق المعايير الأكاديمية.\n"
@@ -412,7 +412,7 @@ async def handle_messages(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 row = []
         if row:
             keyboard.append(row)
-        keyboard.append([InlineKeyboardButton("🔙 العودة للقائمة الرئيسية", callback_data="main_menu")])
+        keyboard.append([InlineKeyboardButton("الرئيسية", callback_data="main_menu")])
         
         await message.reply_text(
             "🔍 <b>اختر لغة التدقيق:</b>",
@@ -434,7 +434,7 @@ async def handle_messages(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 row = []
         if row:
             keyboard.append(row)
-        keyboard.append([InlineKeyboardButton("🔙 العودة للقائمة الرئيسية", callback_data="main_menu")])
+        keyboard.append([InlineKeyboardButton("الرئيسية", callback_data="main_menu")])
 
         await message.reply_text(
             "🌐 <b>اختر اللغة المراد الترجمة إليها:</b>",
@@ -453,7 +453,7 @@ async def handle_messages(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if "❌" not in formatted:
             context.user_data["last_citation"] = formatted
         
-        keyboard = [[InlineKeyboardButton("🔙 القائمة الرئيسية", callback_data="main_menu")]]
+        keyboard = [[InlineKeyboardButton("الرئيسية", callback_data="main_menu")]]
         await waiting_msg.edit_text(
             f"<code>{formatted}</code>",
             reply_markup=InlineKeyboardMarkup(keyboard),
@@ -494,9 +494,69 @@ async def handle_messages(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 parse_mode="HTML"
             )
 
+# أوامر جديدة
+async def cmd_translate(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """تعليمة الترجمة"""
+    context.user_data["mode"] = "waiting_for_translate_text"
+    keyboard = [[InlineKeyboardButton("الرئيسية", callback_data="main_menu")]]
+    await update.message.reply_text(
+        "🌐 <b>قسم الترجمة (Lara Translate):</b>\n\n"
+        "الرجاء إرسال النص الذي تريد ترجمته الآن...",
+        reply_markup=InlineKeyboardMarkup(keyboard),
+        parse_mode="HTML"
+    )
+
+async def cmd_documentation(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """تعليمة التوثيق"""
+    context.user_data["mode"] = "waiting_for_citation_text"
+    keyboard = [[InlineKeyboardButton("الرئيسية", callback_data="main_menu")]]
+    await update.message.reply_text(
+        "📚 <b>قسم توثيق المصادر:</b>\n\n"
+        "أرسل معلومات الكتاب أو اللوحة الفنية المراد توثيقها وفق المعايير الأكاديمية.\n"
+        "<i>(ملاحظة: يمكنك استخدام عبارة 'المصدر السابق نفسه' للإشارة لآخر مصدر وثقته).</i>",
+        reply_markup=InlineKeyboardMarkup(keyboard),
+        parse_mode="HTML"
+    )
+
+async def cmd_summary(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """تعليمة التلخيص"""
+    info_text = (
+        "📌 <b>طريقة عمل التلخيص التلقائي:</b>\n\n"
+        "1️⃣ أنزل البوت مشرفًا المجموعة المرتبطة بقناتك\n"
+        "2️⃣ أرسل منشورًا في قناتك يزيد على 100 كلمة\n\n"
+        "✅ سيكون الربط تلقائيًا\n"
+        "✍️ ها أنت ذا يُلَخَّص لك ما تشاء!\n\n"
+        "⚠️ لفك الارتباط:\n"
+        "أخرج البوت من مجموعة قناتك"
+    )
+    keyboard = [[InlineKeyboardButton("الرئيسية", callback_data="main_menu")]]
+    await update.message.reply_text(
+        info_text,
+        reply_markup=InlineKeyboardMarkup(keyboard),
+        parse_mode="HTML"
+    )
+
+async def cmd_check(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """تعليمة التدقيق"""
+    context.user_data["mode"] = "waiting_for_grammar_text"
+    keyboard = [[InlineKeyboardButton("الرئيسية", callback_data="main_menu")]]
+    await update.message.reply_text(
+        "🔍 <b>قسم التدقيق النحوي:</b>\n\n"
+        "الرجاء إرسال النص الذي تريد تدقيقه نحوياً وإملائياً...",
+        reply_markup=InlineKeyboardMarkup(keyboard),
+        parse_mode="HTML"
+    )
+
 def main():
     app = ApplicationBuilder().token(BOT_TOKEN).build()
     
+    # الأوامر الجديدة
+    app.add_handler(CommandHandler("translate", cmd_translate))
+    app.add_handler(CommandHandler("documentation", cmd_documentation))
+    app.add_handler(CommandHandler("summary", cmd_summary))
+    app.add_handler(CommandHandler("check", cmd_check))
+    
+    # الأوامر والأزرار الحالية
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CallbackQueryHandler(handle_callback))
     app.add_handler(MessageHandler(filters.ALL, handle_messages))
