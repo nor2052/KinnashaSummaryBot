@@ -1,5 +1,7 @@
 import os
 import time
+import subprocess
+import sys
 import requests
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import (
@@ -10,8 +12,6 @@ from telegram.ext import (
     CallbackQueryHandler,
     filters
 )
-import subprocess
-import sys
 
 try:
     import lara_sdk
@@ -23,31 +23,60 @@ try:
     from mistralai import Mistral
 except ImportError:
     subprocess.check_call([sys.executable, "-m", "pip", "install", "mistralai"])
-from mistralai.client import Mistral
+    from mistralai import Mistral
 
 from lara_sdk import Translator, Credentials
 
+
+def parse_api_keys(*env_names):
+    """قراءة مفتاح أو عدة مفاتيح API (مفصولة بفاصلة أو سطر جديد) بنفس أسلوب التدوير."""
+    keys = []
+    for name in env_names:
+        raw = os.getenv(name, "")
+        if not raw:
+            continue
+        for part in raw.replace("\n", ",").split(","):
+            key = part.strip()
+            if key and key not in keys:
+                keys.append(key)
+    return keys
+
+
 BOT_TOKEN = os.getenv("BOT_TOKEN")
-GROQ_API_KEY = os.getenv("GROQ_API_KEY")
+GEMINI_API_KEYS = parse_api_keys("GEMINI_API_KEYS", "GEMINI_API_KEY")
+GROQ_API_KEYS = parse_api_keys("GROQ_API_KEYS", "GROQ_API_KEY")
+MISTRAL_API_KEYS = parse_api_keys("MISTRAL_API_KEYS", "MISTRAL_API_KEY")
+
 LARA_ACCESS_KEY_ID = os.getenv("LARA_ACCESS_KEY_ID")
 LARA_ACCESS_KEY_SECRET = os.getenv("LARA_ACCESS_KEY_SECRET")
 
 LANGUAGETOOL_URL = "https://api.languagetool.org/v2/check"
 
-MODELS = [
-    "canopylabs/orpheus-arabic-saudi",
+GEMINI_MODELS = [
+    "gemini-2.5-flash",
+    "gemini-2.5-pro",
+    "gemini-2.0-flash",
+]
+
+GROQ_MODELS = [
     "llama-3.3-70b-versatile",
     "meta-llama/llama-4-scout-17b-16e-instruct",
     "qwen/qwen3-32b",
     "moonshotai/kimi-k2-instruct",
     "openai/gpt-oss-120b",
     "llama-3.1-8b-instant",
-    "llama-3.2-90b-text-preview",
     "llama-3.1-70b-versatile",
     "groq/compound",
     "groq/compound-mini",
     "allam-2-7b",
-    "canopylabs/orpheus-v1-english"
+]
+
+MISTRAL_MODELS = [
+    "mistral-small-latest",
+    "mistral-medium-latest",
+    "mistral-large-latest",
+    "open-mistral-7b",
+    "open-mixtral-8x7b",
 ]
 
 TRANSLATE_LANGUAGES = {
@@ -71,69 +100,140 @@ GRAMMAR_LANGUAGES = {
 group_channels = {}
 processed_messages = set()
 
-def query_groq(prompt_content, max_attempts=50, max_tokens=600):
-    url = "https://api.groq.com/openai/v1/chat/completions"
-    headers = {
-        "Authorization": f"Bearer {GROQ_API_KEY}",
-        "Content-Type": "application/json"
-    }
-    
-    attempted_models = set()
-    
-    for attempt in range(1, max_attempts + 1):
-        for model in MODELS:
-            if model in attempted_models:
-                continue
-                
+
+def query_gemini(prompt_content, max_tokens=600, temperature=0.3):
+    if not GEMINI_API_KEYS:
+        return None, "GEMINI_API_KEY غير مضبوط"
+
+    errors = []
+    for api_key in GEMINI_API_KEYS:
+        for model in GEMINI_MODELS:
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
             try:
                 response = requests.post(
                     url,
-                    headers=headers,
+                    params={"key": api_key},
+                    headers={"Content-Type": "application/json"},
                     json={
-                        "model": model,
-                        "messages": [
-                            {"role": "user", "content": prompt_content}
-                        ],
-                        "temperature": 0.3,
-                        "max_tokens": max_tokens
+                        "contents": [{"parts": [{"text": prompt_content}]}],
+                        "generationConfig": {
+                            "temperature": temperature,
+                            "maxOutputTokens": max_tokens,
+                        },
                     },
-                    timeout=60
+                    timeout=60,
                 )
-                
-                if response.status_code == 429:
-                    attempted_models.add(model)
-                    continue
-                
                 if response.status_code != 200:
-                    attempted_models.add(model)
+                    errors.append(f"Gemini/{model} ({response.status_code})")
                     continue
-                
+
                 data = response.json()
-                result = data["choices"][0]["message"]["content"]
-                
-                if result and result.strip():
-                    return result
-                else:
-                    attempted_models.add(model)
-                    
-            except Exception:
-                attempted_models.add(model)
-                continue
-        
-        if len(attempted_models) >= len(MODELS):
-            if attempt < max_attempts:
-                attempted_models.clear()
-                time.sleep(5)
-        elif attempt < max_attempts:
+                candidates = data.get("candidates") or []
+                parts = (candidates[0].get("content") or {}).get("parts") or [] if candidates else []
+                text = "".join(p.get("text", "") for p in parts if isinstance(p, dict)).strip()
+                if text:
+                    return text, None
+            except Exception as e:
+                errors.append(f"Gemini/{model}: {e}")
+
+    return None, " | ".join(errors[-5:])
+
+
+def query_groq(prompt_content, max_attempts=3, max_tokens=600, temperature=0.3):
+    if not GROQ_API_KEYS:
+        return None, "GROQ_API_KEY غير مضبوط"
+
+    url = "https://api.groq.com/openai/v1/chat/completions"
+    errors = []
+
+    for attempt in range(1, max_attempts + 1):
+        for api_key in GROQ_API_KEYS:
+            headers = {
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": "application/json",
+            }
+            for model in GROQ_MODELS:
+                try:
+                    response = requests.post(
+                        url,
+                        headers=headers,
+                        json={
+                            "model": model,
+                            "messages": [{"role": "user", "content": prompt_content}],
+                            "temperature": temperature,
+                            "max_tokens": max_tokens,
+                        },
+                        timeout=60,
+                    )
+                    if response.status_code != 200:
+                        errors.append(f"Groq/{model} ({response.status_code})")
+                        continue
+
+                    data = response.json()
+                    result = (data.get("choices") or [{}])[0].get("message", {}).get("content", "")
+                    if result and result.strip():
+                        return result.strip(), None
+                except Exception as e:
+                    errors.append(f"Groq/{model}: {e}")
+        if attempt < max_attempts:
             time.sleep(2)
-    
-    return "❌ فشل الاتصال بالنظام الذكي بعد عدة محاولات."
+
+    return None, " | ".join(errors[-5:])
+
+
+def query_mistral(prompt_content, max_tokens=300, temperature=0.2):
+    if not MISTRAL_API_KEYS:
+        return None, "MISTRAL_API_KEY غير مضبوط"
+
+    errors = []
+    for api_key in MISTRAL_API_KEYS:
+        try:
+            client = Mistral(api_key=api_key)
+            for model in MISTRAL_MODELS:
+                try:
+                    chat_response = client.chat.complete(
+                        model=model,
+                        messages=[{"role": "user", "content": prompt_content}],
+                        temperature=temperature,
+                        max_tokens=max_tokens,
+                    )
+                    result = chat_response.choices[0].message.content
+                    if result and result.strip():
+                        return result.strip(), None
+                except Exception as e:
+                    errors.append(f"Mistral/{model}: {e}")
+        except Exception as e:
+            errors.append(f"Mistral client: {e}")
+
+    return None, " | ".join(errors[-5:])
+
+
+def query_ai(prompt_content, max_tokens=600, temperature=0.3):
+    """تشغيل Gemini أولًا، ثم Groq كبديل، ثم Mistral كبديل أخير."""
+    providers = [
+        ("Gemini", lambda: query_gemini(prompt_content, max_tokens=max_tokens, temperature=temperature)),
+        ("Groq", lambda: query_groq(prompt_content, max_tokens=max_tokens, temperature=temperature)),
+        ("Mistral", lambda: query_mistral(prompt_content, max_tokens=max_tokens, temperature=temperature)),
+    ]
+
+    debug_logs = []
+    for name, fn in providers:
+        result, err = fn()
+        if result:
+            return result
+        if err:
+            debug_logs.append(f"{name}: {err}")
+
+    details = "\n".join(debug_logs)
+    return f"❌ فشل الاتصال بجميع المزودين (Gemini / Groq / Mistral).\n\n<b>التفاصيل:</b>\n<code>{details}</code>"
+
 
 def summarize(text):
     prompt = f"""لخص النص التالي في مجموعة نقاط واضحة متماسكة، واحرص على ما يلي في تلخيصك، أولًا أن لخص النص التالي بشرط أن يكون عدد النقاط: من نقطة واحدة إلى 5 نقاط كحد أقصى. وأن يكون شكل النقاط كالتالي: - كل نقطة في سطر منفصل. - وتترك سطرًا فارغًا بين كل نقطة والتي تليها. وأن يكون أسلوب الكتابة كالتالي - استخدم جملًا قصيرة. -وتستخدم لغة عربية فصيحة. ولا تبدأ بأي كلمات مثل "إليك التلخيص" أو "حسنًا" أو "تلخيص النص يأتي في النقاط التالية:" أو ما يشابهها، فقط اكتب النقاط مباشرة. وأن يضاف المحتوى التالي للتلخيص:  -إذا ذكرت شخصًا وتعلمت تاريخ ميلاده ووفاته بيقين، فاكتبهما بين قوسين هكذا (الميلاد - الوفاة). - واشرح بإيجاز معنى المصطلح الأكثر تكرارًا في النص.
 {text}
 """
-    return query_groq(prompt, max_tokens=600)
+    return query_ai(prompt, max_tokens=600, temperature=0.3)
+
 
 def translate_with_lara(text, target_lang="ar", source_lang="en"):
     if not LARA_ACCESS_KEY_ID or not LARA_ACCESS_KEY_SECRET:
@@ -146,101 +246,38 @@ def translate_with_lara(text, target_lang="ar", source_lang="en"):
         if not source_lang or source_lang == "auto":
             source_lang = "en"
 
-        result = lara.translate(
-            text,
-            source=source_lang,
-            target=target_lang
-        )
-
+        result = lara.translate(text, source=source_lang, target=target_lang)
         return result.translation
-
     except Exception as e:
         return f"❌ خطأ في الترجمة عبر Lara: {str(e)}"
 
+
 def check_grammar(text, language="ar"):
-    url = LANGUAGETOOL_URL
-    data = {
-        "text": text,
-        "language": language
-    }
+    data = {"text": text, "language": language}
     try:
-        response = requests.post(url, data=data, timeout=30)
+        response = requests.post(LANGUAGETOOL_URL, data=data, timeout=30)
         if response.status_code == 200:
             result = response.json()
             matches = result.get("matches", [])
             if not matches:
                 return "✅ لا توجد أخطاء نحوية أو إملائية مكتشفة في النص!"
-            
+
             errors_list = []
             for i, match in enumerate(matches[:10], 1):
                 msg = match.get("message", "خطأ محتمل")
                 context_str = match.get("context", {}).get("text", "")
                 replacements = [r.get("value", "") for r in match.get("replacements", [])[:3]]
-                
+
                 err_fmt = f"<b>{i}. {msg}</b>\n📝 <i>السياق:</i> {context_str}"
                 if replacements:
                     err_fmt += f"\n💡 <i>الاقتراحات:</i> {', '.join(replacements)}"
                 errors_list.append(err_fmt)
-            
+
             return "\n\n".join(errors_list)
-        else:
-            return f"❌ خطأ في التدقيق: {response.status_code}"
+        return f"❌ خطأ في التدقيق: {response.status_code}"
     except Exception as e:
         return f"❌ خطأ عند الاتصال بخدمة التدقيق: {str(e)}"
 
-def query_mistral(prompt_content, max_tokens=300):
-    api_key = os.getenv("MISTRAL_API_KEY")
-    if not api_key:
-        return "❌ مفتاح MISTRAL_API_KEY غير مضبوط في المتغيرات البيئية. يرجى الحصول على مفتاح من https://console.mistral.ai/api-keys/"
-
-    models = [
-        "mistral-small-latest",
-        "mistral-medium-latest",
-        "mistral-large-latest",
-        "open-mistral-7b",
-        "open-mixtral-8x7b"
-    ]
-    
-    debug_logs = []
-
-    try:
-        client = Mistral(api_key=api_key.strip())
-
-        for model in models:
-            try:
-                chat_response = client.chat.complete(
-                    model=model,
-                    messages=[
-                        {
-                            "role": "user",
-                            "content": prompt_content
-                        }
-                    ],
-                    temperature=0.2,
-                    max_tokens=max_tokens
-                )
-                
-                result = chat_response.choices[0].message.content
-                if result and result.strip():
-                    return result.strip()
-
-            except Exception as e:
-                error_msg = str(e)
-                if "402" in error_msg:
-                    debug_logs.append(f"النموذج {model}: يتطلب دفع (تحقق من رصيدك)")
-                elif "429" in error_msg:
-                    debug_logs.append(f"النموذج {model}: تجاوزت حد المعدل (انتظر ثم حاول مجدداً)")
-                elif "401" in error_msg:
-                    debug_logs.append(f"النموذج {model}: مفتاح API غير صالح")
-                else:
-                    debug_logs.append(f"النموذج {model}: {error_msg}")
-                continue
-
-    except Exception as e:
-        return f"❌ خطأ في تهيئة عميل Mistral: {str(e)}"
-
-    error_details = "\n".join(debug_logs)
-    return f"❌ فشل الاتصال بخدمة Mistral.\n\n<b>التفاصيل التقنية:</b>\n<code>{error_details}</code>"
 
 def format_citation(text, last_citation=None):
     prompt = f"""أنت بوت متخصص في توثيق المصادر وفق التالي.
@@ -263,11 +300,12 @@ def format_citation(text, last_citation=None):
 
 رد بالتوثيق المطلوب فقط دون أي مقدمات أو شروحات.
 """
-    return query_mistral(prompt, max_tokens=300)
+    return query_ai(prompt, max_tokens=300, temperature=0.2)
+
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data.clear()
-    
+
     welcome_text = (
         "👋 <b>حللت أهلًا ووطِئتَ سهلاً في بوت المُحَشِّي!</b>\n\n"
         "اختر إحدى الخدمات التالية للبدء:\n\n"
@@ -276,7 +314,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "3️⃣ <b>التدقيق:</b> لفحص الأخطاء النحوية والإملائية.\n"
         "4️⃣ <b>التوثيق:</b> لترتيب المصادر والكتب وأسماء اللوحات وفق APA.\n\n"
     )
-    
+
     keyboard = [
         [
             InlineKeyboardButton("التلخيص", callback_data="btn_summary_info"),
@@ -287,14 +325,15 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
             InlineKeyboardButton("التوثيق", callback_data="btn_citation")
         ]
     ]
-    
+
     reply_markup = InlineKeyboardMarkup(keyboard)
-    
+
     if update.message:
         await update.message.reply_text(welcome_text, reply_markup=reply_markup, parse_mode="HTML")
     elif update.callback_query:
         await update.callback_query.edit_message_text(welcome_text, reply_markup=reply_markup, parse_mode="HTML")
-        
+
+
 async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     await query.answer()
@@ -334,10 +373,10 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 parse_mode="HTML"
             )
             return
-        
+
         await query.edit_message_text("⏳ جاري الترجمة باستخدام Lara...")
         translated = translate_with_lara(text, target_lang=target_lang, source_lang="auto")
-        
+
         keyboard = [[InlineKeyboardButton("الرئيسية", callback_data="main_menu")]]
         await query.edit_message_text(
             f"<b>🌐 نتيجة الترجمة:</b>\n\n{translated}",
@@ -369,7 +408,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
         await query.edit_message_text("⏳ جاري التدقيق النحوي...")
         result = check_grammar(text, language=lang)
-        
+
         keyboard = [[InlineKeyboardButton("الرئيسية", callback_data="main_menu")]]
         await query.edit_message_text(
             f"<b>🔍 نتيجة التدقيق النحوي:</b>\n\n{result}",
@@ -391,6 +430,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     elif data == "main_menu":
         await start(update, context)
 
+
 async def handle_messages(update: Update, context: ContextTypes.DEFAULT_TYPE):
     message = update.effective_message
     if not message:
@@ -402,7 +442,7 @@ async def handle_messages(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if mode == "waiting_for_grammar_text" and text:
         context.user_data["pending_text"] = text
         context.user_data["mode"] = None
-        
+
         keyboard = []
         row = []
         for code, name in GRAMMAR_LANGUAGES.items():
@@ -413,7 +453,7 @@ async def handle_messages(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if row:
             keyboard.append(row)
         keyboard.append([InlineKeyboardButton("الرئيسية", callback_data="main_menu")])
-        
+
         await message.reply_text(
             "🔍 <b>اختر لغة التدقيق:</b>",
             reply_markup=InlineKeyboardMarkup(keyboard),
@@ -446,13 +486,13 @@ async def handle_messages(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if mode == "waiting_for_citation_text" and text:
         context.user_data["mode"] = None
         waiting_msg = await message.reply_text("⏳ جاري تنظيم التوثيق وفق القواعد...")
-        
+
         last_cite = context.user_data.get("last_citation")
         formatted = format_citation(text, last_citation=last_cite)
-        
+
         if "❌" not in formatted:
             context.user_data["last_citation"] = formatted
-        
+
         keyboard = [[InlineKeyboardButton("الرئيسية", callback_data="main_menu")]]
         await waiting_msg.edit_text(
             f"<code>{formatted}</code>",
@@ -475,7 +515,7 @@ async def handle_messages(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if detected_channel_id:
         if group_id not in group_channels:
             group_channels[group_id] = {}
-        
+
         if detected_channel_id not in group_channels[group_id]:
             group_channels[group_id][detected_channel_id] = channel_name
             await message.reply_text(
@@ -494,9 +534,8 @@ async def handle_messages(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 parse_mode="HTML"
             )
 
-# أوامر جديدة
+
 async def cmd_translate(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """تعليمة الترجمة"""
     context.user_data["mode"] = "waiting_for_translate_text"
     keyboard = [[InlineKeyboardButton("الرئيسية", callback_data="main_menu")]]
     await update.message.reply_text(
@@ -506,8 +545,8 @@ async def cmd_translate(update: Update, context: ContextTypes.DEFAULT_TYPE):
         parse_mode="HTML"
     )
 
+
 async def cmd_documentation(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """تعليمة التوثيق"""
     context.user_data["mode"] = "waiting_for_citation_text"
     keyboard = [[InlineKeyboardButton("الرئيسية", callback_data="main_menu")]]
     await update.message.reply_text(
@@ -518,8 +557,8 @@ async def cmd_documentation(update: Update, context: ContextTypes.DEFAULT_TYPE):
         parse_mode="HTML"
     )
 
+
 async def cmd_summary(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """تعليمة التلخيص"""
     info_text = (
         "📌 <b>طريقة عمل التلخيص التلقائي:</b>\n\n"
         "1️⃣ أنزل البوت مشرفًا المجموعة المرتبطة بقناتك\n"
@@ -530,14 +569,10 @@ async def cmd_summary(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "أخرج البوت من مجموعة قناتك"
     )
     keyboard = [[InlineKeyboardButton("الرئيسية", callback_data="main_menu")]]
-    await update.message.reply_text(
-        info_text,
-        reply_markup=InlineKeyboardMarkup(keyboard),
-        parse_mode="HTML"
-    )
+    await update.message.reply_text(info_text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode="HTML")
+
 
 async def cmd_check(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """تعليمة التدقيق"""
     context.user_data["mode"] = "waiting_for_grammar_text"
     keyboard = [[InlineKeyboardButton("الرئيسية", callback_data="main_menu")]]
     await update.message.reply_text(
@@ -547,22 +582,22 @@ async def cmd_check(update: Update, context: ContextTypes.DEFAULT_TYPE):
         parse_mode="HTML"
     )
 
+
 def main():
     app = ApplicationBuilder().token(BOT_TOKEN).build()
-    
-    # الأوامر الجديدة
+
     app.add_handler(CommandHandler("translate", cmd_translate))
     app.add_handler(CommandHandler("documentation", cmd_documentation))
     app.add_handler(CommandHandler("summary", cmd_summary))
     app.add_handler(CommandHandler("check", cmd_check))
-    
-    # الأوامر والأزرار الحالية
+
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CallbackQueryHandler(handle_callback))
     app.add_handler(MessageHandler(filters.ALL, handle_messages))
-    
+
     print("✅ البوت يعمل بنجاح")
     app.run_polling(allowed_updates=Update.ALL_TYPES)
+
 
 if __name__ == "__main__":
     main()
