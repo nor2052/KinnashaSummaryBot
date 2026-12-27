@@ -595,8 +595,18 @@ def main():
     app.add_handler(CallbackQueryHandler(handle_callback))
     app.add_handler(MessageHandler(filters.ALL, handle_messages))
 
-    print("✅ البوت يعمل بنجاح")
-    app.run_polling(allowed_updates=Update.ALL_TYPES)
+    # إعدادات التشغيل عبر Webhook لـ Wasmer
+    port = int(os.environ.get("PORT", 8080))
+    webhook_url = os.environ.get("WEBHOOK_URL", "https://wasmer.app")
+
+    print(f"✅ البوت يعمل بنجاح عبر Webhook على المنفذ {port}")
+    app.run_webhook(
+        listen="0.0.0.0",
+        port=port,
+        url_path=BOT_TOKEN,
+        webhook_url=f"{webhook_url}/{BOT_TOKEN}",
+        allowed_updates=Update.ALL_TYPES,
+    )
 
 
 if __name__ == "__main__":
