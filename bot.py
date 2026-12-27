@@ -1,5 +1,4 @@
 import os
-import time
 import requests
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import (
@@ -10,12 +9,6 @@ from telegram.ext import (
     CallbackQueryHandler,
     filters,
 )
-
-try:
-    from lara_sdk import Translator, Credentials
-    LARA_AVAILABLE = True
-except ImportError:
-    LARA_AVAILABLE = False
 
 
 def parse_api_keys(*env_names):
@@ -34,39 +27,11 @@ def parse_api_keys(*env_names):
 
 BOT_TOKEN = os.getenv("BOT_TOKEN")
 GEMINI_API_KEYS = parse_api_keys("GEMINI_API_KEYS", "GEMINI_API_KEY")
-GROQ_API_KEYS = parse_api_keys("GROQ_API_KEYS", "GROQ_API_KEY")
-MISTRAL_API_KEYS = parse_api_keys("MISTRAL_API_KEYS", "MISTRAL_API_KEY")
-
-LARA_ACCESS_KEY_ID = os.getenv("LARA_ACCESS_KEY_ID")
-LARA_ACCESS_KEY_SECRET = os.getenv("LARA_ACCESS_KEY_SECRET")
-
-LANGUAGETOOL_URL = "https://api.languagetool.org/v2/check"
 
 GEMINI_MODELS = [
     "gemini-2.5-flash",
     "gemini-2.5-pro",
     "gemini-2.0-flash",
-]
-
-GROQ_MODELS = [
-    "llama-3.3-70b-versatile",
-    "meta-llama/llama-4-scout-17b-16e-instruct",
-    "qwen/qwen3-32b",
-    "moonshotai/kimi-k2-instruct",
-    "openai/gpt-oss-120b",
-    "llama-3.1-8b-instant",
-    "llama-3.1-70b-versatile",
-    "groq/compound",
-    "groq/compound-mini",
-    "allam-2-7b",
-]
-
-MISTRAL_MODELS = [
-    "mistral-small-latest",
-    "mistral-medium-latest",
-    "mistral-large-latest",
-    "open-mistral-7b",
-    "open-mixtral-8x7b",
 ]
 
 TRANSLATE_LANGUAGES = {
@@ -129,105 +94,13 @@ def query_gemini(prompt_content, max_tokens=600, temperature=0.3):
     return None, " | ".join(errors[-5:])
 
 
-def query_groq(prompt_content, max_attempts=3, max_tokens=600, temperature=0.3):
-    if not GROQ_API_KEYS:
-        return None, "GROQ_API_KEY غير مضبوط"
-
-    url = "https://api.groq.com/openai/v1/chat/completions"
-    errors = []
-
-    for attempt in range(1, max_attempts + 1):
-        for api_key in GROQ_API_KEYS:
-            headers = {
-                "Authorization": f"Bearer {api_key}",
-                "Content-Type": "application/json",
-            }
-            for model in GROQ_MODELS:
-                try:
-                    response = requests.post(
-                        url,
-                        headers=headers,
-                        json={
-                            "model": model,
-                            "messages": [{"role": "user", "content": prompt_content}],
-                            "temperature": temperature,
-                            "max_tokens": max_tokens,
-                        },
-                        timeout=60,
-                    )
-                    if response.status_code != 200:
-                        errors.append(f"Groq/{model} ({response.status_code})")
-                        continue
-
-                    data = response.json()
-                    result = (data.get("choices") or [{}])[0].get("message", {}).get("content", "")
-                    if result and result.strip():
-                        return result.strip(), None
-                except Exception as e:
-                    errors.append(f"Groq/{model}: {e}")
-        if attempt < max_attempts:
-            time.sleep(2)
-
-    return None, " | ".join(errors[-5:])
-
-
-def query_mistral(prompt_content, max_tokens=300, temperature=0.2):
-    if not MISTRAL_API_KEYS:
-        return None, "MISTRAL_API_KEY غير مضبوط"
-
-    url = "https://api.mistral.ai/v1/chat/completions"
-    errors = []
-
-    for api_key in MISTRAL_API_KEYS:
-        headers = {
-            "Authorization": f"Bearer {api_key}",
-            "Content-Type": "application/json",
-        }
-        for model in MISTRAL_MODELS:
-            try:
-                response = requests.post(
-                    url,
-                    headers=headers,
-                    json={
-                        "model": model,
-                        "messages": [{"role": "user", "content": prompt_content}],
-                        "temperature": temperature,
-                        "max_tokens": max_tokens,
-                    },
-                    timeout=60,
-                )
-                if response.status_code != 200:
-                    errors.append(f"Mistral/{model} ({response.status_code})")
-                    continue
-
-                data = response.json()
-                result = (data.get("choices") or [{}])[0].get("message", {}).get("content", "")
-                if result and result.strip():
-                    return result.strip(), None
-            except Exception as e:
-                errors.append(f"Mistral/{model}: {e}")
-
-    return None, " | ".join(errors[-5:])
-
-
 def query_ai(prompt_content, max_tokens=600, temperature=0.3):
-    """تشغيل Gemini أولًا، ثم Groq كبديل، ثم Mistral كبديل أخير."""
-    providers = [
-        ("Gemini", lambda: query_gemini(prompt_content, max_tokens=max_tokens, temperature=temperature)),
-        ("Groq", lambda: query_groq(prompt_content, max_tokens=max_tokens, temperature=temperature)),
-        ("Mistral", lambda: query_mistral(prompt_content, max_tokens=max_tokens, temperature=temperature)),
-    ]
-
-    debug_logs = []
-    for name, fn in providers:
-        result, err = fn()
-        if result:
-            return result
-        if err:
-            debug_logs.append(f"{name}: {err}")
-
-    details = "\n".join(debug_logs)
-    return f"❌ فشل الاتصال بجميع المزودين (Gemini / Groq / Mistral).\n\n<b>التفاصيل:</b>\n<code>{details}</code>"
+    """تشغيل Gemini فقط."""
+    result, err = query_gemini(prompt_content, max_tokens=max_tokens, temperature=temperature)
+    if result:
+        return result
+    details = err or "تعذر الاتصال بـ Gemini"
+    return f"❌ فشل الاتصال بـ Gemini.\n\n<b>التفاصيل:</b>\n<code>{details}</code>"
 
 
 def summarize(text):
@@ -237,50 +110,27 @@ def summarize(text):
     return query_ai(prompt, max_tokens=600, temperature=0.3)
 
 
-def translate_with_lara(text, target_lang="ar", source_lang="en"):
-    if not LARA_AVAILABLE:
-        return "❌ مكتبة lara-sdk غير مثبتة في بيئة التشغيل."
+def translate_with_gemini(text, target_lang="ar"):
+    lang_label = TRANSLATE_LANGUAGES.get(target_lang, target_lang)
+    prompt = f"""ترجم النص التالي بدقة واحترافية إلى اللغة ({lang_label} / {target_lang}).
+اكتب الترجمة فقط دون أي مقدمات أو شروحات أو علامات اقتباس إضافية.
 
-    if not LARA_ACCESS_KEY_ID or not LARA_ACCESS_KEY_SECRET:
-        return "❌ مفاتيح Lara API غير مضبوطة. يرجى إعداد LARA_ACCESS_KEY_ID و LARA_ACCESS_KEY_SECRET"
-
-    try:
-        credentials = Credentials(access_key_id=LARA_ACCESS_KEY_ID, access_key_secret=LARA_ACCESS_KEY_SECRET)
-        lara = Translator(credentials)
-
-        if not source_lang or source_lang == "auto":
-            source_lang = "en"
-
-        result = lara.translate(text, source=source_lang, target=target_lang)
-        return result.translation
-    except Exception as e:
-        return f"❌ خطأ في الترجمة عبر Lara: {str(e)}"
+النص:
+{text}
+"""
+    return query_ai(prompt, max_tokens=1000, temperature=0.2)
 
 
 def check_grammar(text, language="ar"):
-    data = {"text": text, "language": language}
-    try:
-        response = requests.post(LANGUAGETOOL_URL, data=data, timeout=30)
-        if response.status_code == 200:
-            result = response.json()
-            matches = result.get("matches", [])
-            if not matches:
-                return "✅ لا توجد أخطاء نحوية أو إملائية مكتشفة في النص!"
+    lang_label = GRAMMAR_LANGUAGES.get(language, language)
+    prompt = f"""دقق النص التالي نحوياً وإملائياً ولغوياً وفق قواعد اللغة ({lang_label} / {language}).
+- إذا لم توجد أخطاء، اكتب فقط: ✅ لا توجد أخطاء نحوية أو إملائية مكتشفة في النص!
+- إذا وُجدت أخطاء، اذكرها بإيجاز بصيغة HTML المدعومة في تيليجرام (<b>...</b> و <i>...</i>) مع السياق والاقتراحات (بحد أقصى 10 أخطاء).
 
-            errors_list = []
-            for i, match in enumerate(matches[:10], 1):
-                msg = match.get("message", "خطأ محتمل")
-                context_str = match.get("context", {}).get("text", "")
-                replacements = [r.get("value", "") for r in match.get("replacements", [])[:3]]
-
-                err_fmt = f"<b>{i}. {msg}</b>\n📝 <i>السياق:</i> {context_str}"
-                if replacements:
-                    err_fmt += f"\n💡 <i>الاقتراحات:</i> {', '.join(replacements)}"
-                errors_list.append(err_fmt)
-            return "\n\n".join(errors_list)
-        return f"❌ خطأ في التدقيق: {response.status_code}"
-    except Exception as e:
-        return f"❌ خطأ عند الاتصال بخدمة التدقيق: {str(e)}"
+النص:
+{text}
+"""
+    return query_ai(prompt, max_tokens=1000, temperature=0.2)
 
 
 def format_citation(text, last_citation=None):
@@ -310,8 +160,8 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "👋 حللت أهلًا ووطِئتَ سهلاً في بوت المُحَشِّي!\n\n"
         "اختر إحدى الخدمات التالية للبدء:\n\n"
         "1️⃣ التلخيص: كيفية ربط البوت بالقناة لتلخيص المنشورات تلقائياً.\n"
-        "2️⃣ الترجمة: لترجمة النصوص عبر Lara Translate.\n"
-        "3️⃣ التدقيق: لفحص الأخطاء النحوية والإملائية.\n"
+        "2️⃣ الترجمة: لترجمة النصوص عبر Gemini.\n"
+        "3️⃣ التدقيق: لفحص الأخطاء النحوية والإملائية عبر Gemini.\n"
         "4️⃣ التوثيق: لترتيب المصادر والكتب وأسماء اللوحات وفق APA.\n\n"
     )
     keyboard = [
@@ -351,7 +201,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         context.user_data["mode"] = "waiting_for_translate_text"
         keyboard = [[InlineKeyboardButton("الرئيسية", callback_data="main_menu")]]
         await query.edit_message_text(
-            "🌐 قسم الترجمة (Lara Translate):\n\n"
+            "🌐 قسم الترجمة (Gemini):\n\n"
             "الرجاء إرسال النص الذي تريد ترجمته الآن...",
             reply_markup=InlineKeyboardMarkup(keyboard),
             parse_mode="HTML",
@@ -367,8 +217,8 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 parse_mode="HTML",
             )
             return
-        await query.edit_message_text("⏳ جاري الترجمة باستخدام Lara...")
-        translated = translate_with_lara(text, target_lang=target_lang, source_lang="auto")
+        await query.edit_message_text("⏳ جاري الترجمة باستخدام Gemini...")
+        translated = translate_with_gemini(text, target_lang=target_lang)
         keyboard = [[InlineKeyboardButton("الرئيسية", callback_data="main_menu")]]
         await query.edit_message_text(
             f"🌐 نتيجة الترجمة:\n\n{translated}",
@@ -509,7 +359,7 @@ async def cmd_translate(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data["mode"] = "waiting_for_translate_text"
     keyboard = [[InlineKeyboardButton("الرئيسية", callback_data="main_menu")]]
     await update.message.reply_text(
-        "🌐 قسم الترجمة (Lara Translate):\n\n"
+        "🌐 قسم الترجمة (Gemini):\n\n"
         "الرجاء إرسال النص الذي تريد ترجمته الآن...",
         reply_markup=InlineKeyboardMarkup(keyboard),
         parse_mode="HTML",
