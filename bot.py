@@ -1,7 +1,5 @@
 import os
 import time
-import subprocess
-import sys
 import requests
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import (
@@ -10,22 +8,14 @@ from telegram.ext import (
     CommandHandler,
     ContextTypes,
     CallbackQueryHandler,
-    filters
+    filters,
 )
 
 try:
-    import lara_sdk
+    from lara_sdk import Translator, Credentials
+    LARA_AVAILABLE = True
 except ImportError:
-    subprocess.check_call([sys.executable, "-m", "pip", "install", "lara-sdk"])
-    import lara_sdk
-
-try:
-    from mistralai import Mistral
-except ImportError:
-    subprocess.check_call([sys.executable, "-m", "pip", "install", "mistralai"])
-    from mistralai import Mistral
-
-from lara_sdk import Translator, Credentials
+    LARA_AVAILABLE = False
 
 
 def parse_api_keys(*env_names):
@@ -86,7 +76,7 @@ TRANSLATE_LANGUAGES = {
     "es": "🇪🇸 الإسبانية",
     "de": "🇩🇪 الألمانية",
     "tr": "🇹🇷 التركية",
-    "ru": "🇷🇺 الروسية"
+    "ru": "🇷🇺 الروسية",
 }
 
 GRAMMAR_LANGUAGES = {
@@ -94,7 +84,7 @@ GRAMMAR_LANGUAGES = {
     "en-US": "🇺🇸 الإنجليزية",
     "fr": "🇫🇷 الفرنسية",
     "es": "🇪🇸 الإسبانية",
-    "de": "🇩🇪 الألمانية"
+    "de": "🇩🇪 الألمانية",
 }
 
 group_channels = {}
@@ -185,25 +175,37 @@ def query_mistral(prompt_content, max_tokens=300, temperature=0.2):
     if not MISTRAL_API_KEYS:
         return None, "MISTRAL_API_KEY غير مضبوط"
 
+    url = "https://api.mistral.ai/v1/chat/completions"
     errors = []
+
     for api_key in MISTRAL_API_KEYS:
-        try:
-            client = Mistral(api_key=api_key)
-            for model in MISTRAL_MODELS:
-                try:
-                    chat_response = client.chat.complete(
-                        model=model,
-                        messages=[{"role": "user", "content": prompt_content}],
-                        temperature=temperature,
-                        max_tokens=max_tokens,
-                    )
-                    result = chat_response.choices[0].message.content
-                    if result and result.strip():
-                        return result.strip(), None
-                except Exception as e:
-                    errors.append(f"Mistral/{model}: {e}")
-        except Exception as e:
-            errors.append(f"Mistral client: {e}")
+        headers = {
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+        }
+        for model in MISTRAL_MODELS:
+            try:
+                response = requests.post(
+                    url,
+                    headers=headers,
+                    json={
+                        "model": model,
+                        "messages": [{"role": "user", "content": prompt_content}],
+                        "temperature": temperature,
+                        "max_tokens": max_tokens,
+                    },
+                    timeout=60,
+                )
+                if response.status_code != 200:
+                    errors.append(f"Mistral/{model} ({response.status_code})")
+                    continue
+
+                data = response.json()
+                result = (data.get("choices") or [{}])[0].get("message", {}).get("content", "")
+                if result and result.strip():
+                    return result.strip(), None
+            except Exception as e:
+                errors.append(f"Mistral/{model}: {e}")
 
     return None, " | ".join(errors[-5:])
 
@@ -236,6 +238,9 @@ def summarize(text):
 
 
 def translate_with_lara(text, target_lang="ar", source_lang="en"):
+    if not LARA_AVAILABLE:
+        return "❌ مكتبة lara-sdk غير مثبتة في بيئة التشغيل."
+
     if not LARA_ACCESS_KEY_ID or not LARA_ACCESS_KEY_SECRET:
         return "❌ مفاتيح Lara API غير مضبوطة. يرجى إعداد LARA_ACCESS_KEY_ID و LARA_ACCESS_KEY_SECRET"
 
@@ -272,7 +277,6 @@ def check_grammar(text, language="ar"):
                 if replacements:
                     err_fmt += f"\n💡 <i>الاقتراحات:</i> {', '.join(replacements)}"
                 errors_list.append(err_fmt)
-
             return "\n\n".join(errors_list)
         return f"❌ خطأ في التدقيق: {response.status_code}"
     except Exception as e:
@@ -284,20 +288,17 @@ def format_citation(text, last_citation=None):
 قواعدك هي:
 1. لا تضيف أي معلومات غير موجودة في النص المدخل.
 2. الترتيب الثابت هو: بقية اسم المؤلف، اسم المؤلف الأول، السنة، المترجم (إن وجد)، العنوان (بين __)، الطبعة، الناشر، المكان، الصفحات.
-3. للكتب: استخدم القالب: بقية اسم المؤلف، اسم المؤلف الأول. (السنة). ترجمة المترجم. __العنوان__ (ط. الرقم). المكان: الناشر. (ص. الرقم).
-4. للوحات: استخدم القالب: بقية اسم الفنان، اسم الفنان الأول. (السنة). __عنوان العمل__.
+3. للكتب: استخدم القالب: بقية اسم المؤلف، اسم المؤلف الأول. (السنة). ترجمة المترجم. العنوان (ط. الرقم). المكان: الناشر. (ص. الرقم).
+4. للوحات: استخدم القالب: بقية اسم الفنان، اسم الفنان الأول. (السنة). عنوان العمل.
 5. إذا وردت عبارة "المصدر السابق نفسه"، أرجع إلى آخر مصدر تم توثيقه وأعد توثيقه مع تغيير رقم الصفحة فقط.
 6. حافظ على اللغة المطلوبة (عربية أو إنجليزية).
 7. لا تترجم العناوين أو الأسماء، بل احتفظ بها كما هي.
 8. إذا كان هناك عنصر ناقص (سنة، ناشر، طبعة)، تجاوزه ولا تذكره.
 9. استخدم __ حول العنوان في كل الحالات.
-
 آخر مصدر تم توثيقه سابقاً (استخدمه إذا وردت عبارة "المصدر السابق نفسه"):
 {last_citation if last_citation else "لا يوجد مصدر سابق"}
-
 النص المطلوب توثيقه:
 {text}
-
 رد بالتوثيق المطلوب فقط دون أي مقدمات أو شروحات.
 """
     return query_ai(prompt, max_tokens=300, temperature=0.2)
@@ -305,29 +306,25 @@ def format_citation(text, last_citation=None):
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data.clear()
-
     welcome_text = (
-        "👋 <b>حللت أهلًا ووطِئتَ سهلاً في بوت المُحَشِّي!</b>\n\n"
+        "👋 حللت أهلًا ووطِئتَ سهلاً في بوت المُحَشِّي!\n\n"
         "اختر إحدى الخدمات التالية للبدء:\n\n"
-        "1️⃣ <b>التلخيص:</b> كيفية ربط البوت بالقناة لتلخيص المنشورات تلقائياً.\n"
-        "2️⃣ <b>الترجمة:</b> لترجمة النصوص عبر Lara Translate.\n"
-        "3️⃣ <b>التدقيق:</b> لفحص الأخطاء النحوية والإملائية.\n"
-        "4️⃣ <b>التوثيق:</b> لترتيب المصادر والكتب وأسماء اللوحات وفق APA.\n\n"
+        "1️⃣ التلخيص: كيفية ربط البوت بالقناة لتلخيص المنشورات تلقائياً.\n"
+        "2️⃣ الترجمة: لترجمة النصوص عبر Lara Translate.\n"
+        "3️⃣ التدقيق: لفحص الأخطاء النحوية والإملائية.\n"
+        "4️⃣ التوثيق: لترتيب المصادر والكتب وأسماء اللوحات وفق APA.\n\n"
     )
-
     keyboard = [
         [
             InlineKeyboardButton("التلخيص", callback_data="btn_summary_info"),
-            InlineKeyboardButton("الترجمة", callback_data="btn_translate")
+            InlineKeyboardButton("الترجمة", callback_data="btn_translate"),
         ],
         [
             InlineKeyboardButton("التدقيق", callback_data="btn_grammar"),
-            InlineKeyboardButton("التوثيق", callback_data="btn_citation")
-        ]
+            InlineKeyboardButton("التوثيق", callback_data="btn_citation"),
+        ],
     ]
-
     reply_markup = InlineKeyboardMarkup(keyboard)
-
     if update.message:
         await update.message.reply_text(welcome_text, reply_markup=reply_markup, parse_mode="HTML")
     elif update.callback_query:
@@ -338,10 +335,9 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     await query.answer()
     data = query.data
-
     if data == "btn_summary_info":
         info_text = (
-            "📌 <b>طريقة عمل التلخيص التلقائي:</b>\n\n"
+            "📌 طريقة عمل التلخيص التلقائي:\n\n"
             "1️⃣ أنزل البوت مشرفًا المجموعة المرتبطة بقناتك\n"
             "2️⃣ أرسل منشورًا في قناتك يزيد على 100 كلمة\n\n"
             "✅ سيكون الربط تلقائيًا\n"
@@ -351,17 +347,15 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         keyboard = [[InlineKeyboardButton("الرئيسية", callback_data="main_menu")]]
         await query.edit_message_text(info_text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode="HTML")
-
     elif data == "btn_translate":
         context.user_data["mode"] = "waiting_for_translate_text"
         keyboard = [[InlineKeyboardButton("الرئيسية", callback_data="main_menu")]]
         await query.edit_message_text(
-            "🌐 <b>قسم الترجمة (Lara Translate):</b>\n\n"
+            "🌐 قسم الترجمة (Lara Translate):\n\n"
             "الرجاء إرسال النص الذي تريد ترجمته الآن...",
             reply_markup=InlineKeyboardMarkup(keyboard),
-            parse_mode="HTML"
+            parse_mode="HTML",
         )
-
     elif data.startswith("tr_lang_"):
         target_lang = data.replace("tr_lang_", "")
         text = context.user_data.get("pending_text")
@@ -370,30 +364,26 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await query.edit_message_text(
                 "❌ انتهت صلاحية النص، يرجى البدء من جديد.",
                 reply_markup=InlineKeyboardMarkup(keyboard),
-                parse_mode="HTML"
+                parse_mode="HTML",
             )
             return
-
         await query.edit_message_text("⏳ جاري الترجمة باستخدام Lara...")
         translated = translate_with_lara(text, target_lang=target_lang, source_lang="auto")
-
         keyboard = [[InlineKeyboardButton("الرئيسية", callback_data="main_menu")]]
         await query.edit_message_text(
-            f"<b>🌐 نتيجة الترجمة:</b>\n\n{translated}",
+            f"🌐 نتيجة الترجمة:\n\n{translated}",
             reply_markup=InlineKeyboardMarkup(keyboard),
-            parse_mode="HTML"
+            parse_mode="HTML",
         )
-
     elif data == "btn_grammar":
         context.user_data["mode"] = "waiting_for_grammar_text"
         keyboard = [[InlineKeyboardButton("الرئيسية", callback_data="main_menu")]]
         await query.edit_message_text(
-            "🔍 <b>قسم التدقيق النحوي:</b>\n\n"
+            "🔍 قسم التدقيق النحوي:\n\n"
             "الرجاء إرسال النص الذي تريد تدقيقه نحوياً وإملائياً...",
             reply_markup=InlineKeyboardMarkup(keyboard),
-            parse_mode="HTML"
+            parse_mode="HTML",
         )
-
     elif data.startswith("gr_lang_"):
         lang = data.replace("gr_lang_", "")
         text = context.user_data.get("pending_text")
@@ -402,31 +392,27 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await query.edit_message_text(
                 "❌ انتهت صلاحية النص، يرجى البدء من جديد.",
                 reply_markup=InlineKeyboardMarkup(keyboard),
-                parse_mode="HTML"
+                parse_mode="HTML",
             )
             return
-
         await query.edit_message_text("⏳ جاري التدقيق النحوي...")
         result = check_grammar(text, language=lang)
-
         keyboard = [[InlineKeyboardButton("الرئيسية", callback_data="main_menu")]]
         await query.edit_message_text(
-            f"<b>🔍 نتيجة التدقيق النحوي:</b>\n\n{result}",
+            f"🔍 نتيجة التدقيق النحوي:\n\n{result}",
             reply_markup=InlineKeyboardMarkup(keyboard),
-            parse_mode="HTML"
+            parse_mode="HTML",
         )
-
     elif data == "btn_citation":
         context.user_data["mode"] = "waiting_for_citation_text"
         keyboard = [[InlineKeyboardButton("الرئيسية", callback_data="main_menu")]]
         await query.edit_message_text(
-            "📚 <b>قسم توثيق المصادر:</b>\n\n"
+            "📚 قسم توثيق المصادر:\n\n"
             "أرسل معلومات الكتاب أو اللوحة الفنية المراد توثيقها وفق المعايير الأكاديمية.\n"
-            "<i>(ملاحظة: يمكنك استخدام عبارة 'المصدر السابق نفسه' للإشارة لآخر مصدر وثقته).</i>",
+            "(ملاحظة: يمكنك استخدام عبارة 'المصدر السابق نفسه' للإشارة لآخر مصدر وثقته).",
             reply_markup=InlineKeyboardMarkup(keyboard),
-            parse_mode="HTML"
+            parse_mode="HTML",
         )
-
     elif data == "main_menu":
         await start(update, context)
 
@@ -435,14 +421,11 @@ async def handle_messages(update: Update, context: ContextTypes.DEFAULT_TYPE):
     message = update.effective_message
     if not message:
         return
-
     mode = context.user_data.get("mode")
     text = message.text or message.caption
-
     if mode == "waiting_for_grammar_text" and text:
         context.user_data["pending_text"] = text
         context.user_data["mode"] = None
-
         keyboard = []
         row = []
         for code, name in GRAMMAR_LANGUAGES.items():
@@ -453,18 +436,15 @@ async def handle_messages(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if row:
             keyboard.append(row)
         keyboard.append([InlineKeyboardButton("الرئيسية", callback_data="main_menu")])
-
         await message.reply_text(
-            "🔍 <b>اختر لغة التدقيق:</b>",
+            "🔍 اختر لغة التدقيق:",
             reply_markup=InlineKeyboardMarkup(keyboard),
-            parse_mode="HTML"
+            parse_mode="HTML",
         )
         return
-
     if mode == "waiting_for_translate_text" and text:
         context.user_data["pending_text"] = text
         context.user_data["mode"] = None
-
         keyboard = []
         row = []
         for code, name in TRANSLATE_LANGUAGES.items():
@@ -475,63 +455,53 @@ async def handle_messages(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if row:
             keyboard.append(row)
         keyboard.append([InlineKeyboardButton("الرئيسية", callback_data="main_menu")])
-
         await message.reply_text(
-            "🌐 <b>اختر اللغة المراد الترجمة إليها:</b>",
+            "🌐 اختر اللغة المراد الترجمة إليها:",
             reply_markup=InlineKeyboardMarkup(keyboard),
-            parse_mode="HTML"
+            parse_mode="HTML",
         )
         return
-
     if mode == "waiting_for_citation_text" and text:
         context.user_data["mode"] = None
         waiting_msg = await message.reply_text("⏳ جاري تنظيم التوثيق وفق القواعد...")
-
         last_cite = context.user_data.get("last_citation")
         formatted = format_citation(text, last_citation=last_cite)
-
         if "❌" not in formatted:
             context.user_data["last_citation"] = formatted
-
         keyboard = [[InlineKeyboardButton("الرئيسية", callback_data="main_menu")]]
         await waiting_msg.edit_text(
-            f"<code>{formatted}</code>",
+            f"{formatted}",
             reply_markup=InlineKeyboardMarkup(keyboard),
-            parse_mode="HTML"
+            parse_mode="HTML",
         )
         return
-
     group_id = message.chat_id
     detected_channel_id = None
     channel_name = None
-
     if message.sender_chat and message.sender_chat.type == "channel":
         detected_channel_id = message.sender_chat.id
         channel_name = message.sender_chat.title
     elif message.forward_from_chat:
         detected_channel_id = message.forward_from_chat.id
         channel_name = message.forward_from_chat.title
-
     if detected_channel_id:
         if group_id not in group_channels:
             group_channels[group_id] = {}
-
         if detected_channel_id not in group_channels[group_id]:
             group_channels[group_id][detected_channel_id] = channel_name
             await message.reply_text(
-                f"<b>أما بعد:</b>\n"
+                f"أما بعد:\n"
                 f"فلمّا التمس منّي بعض الإخوة المقصّرين في العلم، والمنشغلين عنه، "
-                f"أن ألخّص ما ورد في القناة: <b>{channel_name}</b>، أجبتُ مستعينًا بالله.",
-                parse_mode="HTML"
+                f"أن ألخّص ما ورد في القناة: {channel_name}، أجبتُ مستعينًا بالله.",
+                parse_mode="HTML",
             )
-
     if group_id in group_channels and detected_channel_id in group_channels[group_id]:
         if message.message_id not in processed_messages and text and len(text.split()) >= 100:
             processed_messages.add(message.message_id)
             summary = summarize(text)
             await message.reply_text(
-                f"<b>قَالَ المُحَشِّي الفَاضِل:</b>\n\n{summary}",
-                parse_mode="HTML"
+                f"قَالَ المُحَشِّي الفَاضِل:\n\n{summary}",
+                parse_mode="HTML",
             )
 
 
@@ -539,10 +509,10 @@ async def cmd_translate(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data["mode"] = "waiting_for_translate_text"
     keyboard = [[InlineKeyboardButton("الرئيسية", callback_data="main_menu")]]
     await update.message.reply_text(
-        "🌐 <b>قسم الترجمة (Lara Translate):</b>\n\n"
+        "🌐 قسم الترجمة (Lara Translate):\n\n"
         "الرجاء إرسال النص الذي تريد ترجمته الآن...",
         reply_markup=InlineKeyboardMarkup(keyboard),
-        parse_mode="HTML"
+        parse_mode="HTML",
     )
 
 
@@ -550,17 +520,17 @@ async def cmd_documentation(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data["mode"] = "waiting_for_citation_text"
     keyboard = [[InlineKeyboardButton("الرئيسية", callback_data="main_menu")]]
     await update.message.reply_text(
-        "📚 <b>قسم توثيق المصادر:</b>\n\n"
+        "📚 قسم توثيق المصادر:\n\n"
         "أرسل معلومات الكتاب أو اللوحة الفنية المراد توثيقها وفق المعايير الأكاديمية.\n"
-        "<i>(ملاحظة: يمكنك استخدام عبارة 'المصدر السابق نفسه' للإشارة لآخر مصدر وثقته).</i>",
+        "(ملاحظة: يمكنك استخدام عبارة 'المصدر السابق نفسه' للإشارة لآخر مصدر وثقته).",
         reply_markup=InlineKeyboardMarkup(keyboard),
-        parse_mode="HTML"
+        parse_mode="HTML",
     )
 
 
 async def cmd_summary(update: Update, context: ContextTypes.DEFAULT_TYPE):
     info_text = (
-        "📌 <b>طريقة عمل التلخيص التلقائي:</b>\n\n"
+        "📌 طريقة عمل التلخيص التلقائي:\n\n"
         "1️⃣ أنزل البوت مشرفًا المجموعة المرتبطة بقناتك\n"
         "2️⃣ أرسل منشورًا في قناتك يزيد على 100 كلمة\n\n"
         "✅ سيكون الربط تلقائيًا\n"
@@ -576,29 +546,24 @@ async def cmd_check(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data["mode"] = "waiting_for_grammar_text"
     keyboard = [[InlineKeyboardButton("الرئيسية", callback_data="main_menu")]]
     await update.message.reply_text(
-        "🔍 <b>قسم التدقيق النحوي:</b>\n\n"
+        "🔍 قسم التدقيق النحوي:\n\n"
         "الرجاء إرسال النص الذي تريد تدقيقه نحوياً وإملائياً...",
         reply_markup=InlineKeyboardMarkup(keyboard),
-        parse_mode="HTML"
+        parse_mode="HTML",
     )
 
 
 def main():
     app = ApplicationBuilder().token(BOT_TOKEN).build()
-
     app.add_handler(CommandHandler("translate", cmd_translate))
     app.add_handler(CommandHandler("documentation", cmd_documentation))
     app.add_handler(CommandHandler("summary", cmd_summary))
     app.add_handler(CommandHandler("check", cmd_check))
-
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CallbackQueryHandler(handle_callback))
     app.add_handler(MessageHandler(filters.ALL, handle_messages))
-
-    # إعدادات التشغيل عبر Webhook لـ Wasmer
     port = int(os.environ.get("PORT", 8080))
-    webhook_url = os.environ.get("WEBHOOK_URL", "https://wasmer.app")
-
+    webhook_url = os.environ.get("WEBHOOK_URL", "https://wasmer.app").rstrip("/")
     print(f"✅ البوت يعمل بنجاح عبر Webhook على المنفذ {port}")
     app.run_webhook(
         listen="0.0.0.0",
